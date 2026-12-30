@@ -61,6 +61,111 @@ jobs:
           </script>
           HTML
           node patch.js
+      - name: Add pro features
+        shell: bash
+        run: |
+          cat > pro.js <<'JS'
+          const fs = require("fs");
+          const dir = "app/src/main/assets/";
+          const edit = (file, from, to) => {
+            const s = fs.readFileSync(file, "utf8");
+            if (!s.includes(from)) throw new Error("not found in " + file + ": " + from);
+            fs.writeFileSync(file, s.replace(from, () => to));
+          };
+          edit(dir + "index.html", String.raw`const WANT = /\.(py|`, String.raw`const WANT = /requirements\.txt$|\.(php|java|kt|go|rb|cs|swift|dart|xml|properties|gradle|sh|py|`);
+          edit(dir + "index.html", '<p id="sum"', `<input id="who" placeholder="اسمك أو اسم شركتك (يظهر في التقرير)" style="display:block;box-sizing:border-box;width:100%;padding:12px;font-size:16px">
+          <label style="display:block;margin:8px 0"><input id="deps" type="checkbox" checked style="display:inline"> فحص ثغرات المكتبات (يرسل أسماءها وإصداراتها إلى osv.dev)</label>
+          <p id="sum"`);
+          edit(dir + "index.html", "</body>", fs.readFileSync("pro.html", "utf8") + "</body>");
+          fs.appendFileSync(dir + "rules.js", fs.readFileSync("more.js", "utf8"));
+          JS
+          cat > more.js <<'JS'
+          
+          RULES.push(
+            [0, null, /AIza[0-9A-Za-z_\-]{35}/, "مفتاح Google API (تحقق من تقييده)", "قيّده أو ألغِه"],
+            [0, null, /xox[baprs]-[0-9A-Za-z-]{20,}/, "رمز Slack", KEY],
+            [0, null, /\b\d{8,10}:AA[\w-]{33}\b/, "رمز بوت Telegram", KEY],
+            [0, null, /SG\.[\w-]{22}\.[\w-]{43}/, "مفتاح SendGrid", KEY],
+            [0, null, /(postgres(ql)?|mysql|mongodb(\+srv)?):\/\/[^\s:\/"']+:[^\s@"'$<{]+@/, "رابط قاعدة بيانات فيه كلمة مرور", KEY],
+            [1, null, /verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true/, "التحقق من شهادة HTTPS معطل", "فعّل التحقق"],
+            [2, null, /Access-Control-Allow-Origin["']?\s*[,:]\s*["']\*/, "CORS مفتوح للجميع", "حدد النطاقات المسموحة"],
+            [1, /AndroidManifest\.xml$/, /android:(debuggable|usesCleartextTraffic)="true"/, "إعداد أندرويد غير آمن", "عطّله في نسخة النشر"],
+            [1, /\.php$/, /\b(eval|system|shell_exec|passthru|unserialize)\s*\(/, "دالة PHP خطرة", "تجنبها مع مدخلات المستخدم"]
+          );
+          JS
+          cat > pro.html <<'HTML'
+          <script>
+          let lastFiles = [], lastFound = [];
+          const baseScan = scanFiles;
+          scanFiles = files => { lastFiles = files; lastFound = baseScan(files); return lastFound; };
+          const picker = document.getElementById("in"), basePick = picker.onchange;
+          async function expandApk(f) {
+            const zip = await JSZip.loadAsync(f), out = [];
+            for (const z of Object.values(zip.files)) {
+              if (z.dir || !/\.dex$|^assets\/|^res\/raw\/|\.arsc$/.test(z.name)) continue;
+              const text = ((await z.async("string")).match(/[\x20-\x7e]{8,}/g) || []).join("\n");
+              for (let i = 0, n = 0; i < text.length; n++) {
+                let end = text.lastIndexOf("\n", i + 900000);
+                if (end <= i || text.length - i <= 900000) end = i + 900000;
+                out.push(new File([text.slice(i, end)], `${f.name}/${z.name}.part${n}.json`));
+                i = end;
+              }
+            }
+            return out;
+          }
+          async function checkDeps() {
+            const list = [];
+            for (const { name, text } of lastFiles) {
+              if (/(^|\/)package\.json$/.test(name)) {
+                try {
+                  const p = JSON.parse(text);
+                  for (const [n, v] of Object.entries({ ...p.dependencies, ...p.devDependencies })) {
+                    const m = String(v).match(/^[~^]?(\d+\.\d+\.\d+)/);
+                    if (m) list.push({ file: name, eco: "npm", n, v: m[1] });
+                  }
+                } catch (e) {}
+              } else if (/requirements\.txt$/.test(name)) {
+                for (const m of text.matchAll(/^([\w.-]+)==([\w.]+)/gm)) list.push({ file: name, eco: "PyPI", n: m[1], v: m[2] });
+              }
+            }
+            if (!list.length) return [];
+            const batch = list.slice(0, 500);
+            const res = await fetch("https://api.osv.dev/v1/querybatch", { method: "POST",
+              body: JSON.stringify({ queries: batch.map(d => ({ package: { name: d.n, ecosystem: d.eco }, version: d.v })) }) });
+            if (!res.ok) throw new Error();
+            const { results } = await res.json();
+            return batch.flatMap((d, i) => results[i].vulns ? [`${d.n} ${d.v} (${d.file}): ${results[i].vulns.slice(0, 3).map(x => x.id).join(", ")}`] : []);
+          }
+          picker.onchange = async e => {
+            const sum = document.getElementById("sum"), list = document.getElementById("list");
+            lastFiles = []; lastFound = [];
+            let files = [];
+            try {
+              for (const f of e.target.files) files.push(...(/\.apk$/i.test(f.name) ? await expandApk(f) : [f]));
+            } catch (err) { sum.textContent = "تعذرت قراءة ملف APK."; return; }
+            await basePick({ target: { files, value: "" } });
+            e.target.value = "";
+            if (!lastFiles.length) return;
+            const score = Math.max(0, 100 - lastFound.reduce((s, x) => s + [25, 10, 3][x.level], 0));
+            let extra = `درجة تقريبية: ${score}/100`, lines = [];
+            if (document.getElementById("deps").checked) {
+              try {
+                lines = await checkDeps();
+                extra += `. مكتبات بها ثغرات معروفة: ${lines.length}`;
+              } catch (err) { extra += ". تعذر فحص المكتبات"; }
+            }
+            sum.textContent += " " + extra;
+            for (const t of lines) {
+              const d = document.createElement("div"); d.className = "f"; d.style.borderColor = "var(--c1)";
+              d.textContent = t + " — حدّث المكتبة بعد مراجعة التنبيه في osv.dev";
+              list.append(d);
+            }
+            const who = document.getElementById("who").value.trim();
+            report = (who ? "إعداد: " + who + "\n" : "") + extra + "\n" + report + (lines.length ? "\n\nمكتبات تحتاج تحديثاً:\n" + lines.join("\n") : "");
+          };
+          </script>
+          HTML
+          node pro.js
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
@@ -131,6 +236,111 @@ jobs:
           </script>
           HTML
           node patch.js
+      - name: Add pro features
+        shell: bash
+        run: |
+          cat > pro.js <<'JS'
+          const fs = require("fs");
+          const dir = "app/src/main/assets/";
+          const edit = (file, from, to) => {
+            const s = fs.readFileSync(file, "utf8");
+            if (!s.includes(from)) throw new Error("not found in " + file + ": " + from);
+            fs.writeFileSync(file, s.replace(from, () => to));
+          };
+          edit(dir + "index.html", String.raw`const WANT = /\.(py|`, String.raw`const WANT = /requirements\.txt$|\.(php|java|kt|go|rb|cs|swift|dart|xml|properties|gradle|sh|py|`);
+          edit(dir + "index.html", '<p id="sum"', `<input id="who" placeholder="اسمك أو اسم شركتك (يظهر في التقرير)" style="display:block;box-sizing:border-box;width:100%;padding:12px;font-size:16px">
+          <label style="display:block;margin:8px 0"><input id="deps" type="checkbox" checked style="display:inline"> فحص ثغرات المكتبات (يرسل أسماءها وإصداراتها إلى osv.dev)</label>
+          <p id="sum"`);
+          edit(dir + "index.html", "</body>", fs.readFileSync("pro.html", "utf8") + "</body>");
+          fs.appendFileSync(dir + "rules.js", fs.readFileSync("more.js", "utf8"));
+          JS
+          cat > more.js <<'JS'
+          
+          RULES.push(
+            [0, null, /AIza[0-9A-Za-z_\-]{35}/, "مفتاح Google API (تحقق من تقييده)", "قيّده أو ألغِه"],
+            [0, null, /xox[baprs]-[0-9A-Za-z-]{20,}/, "رمز Slack", KEY],
+            [0, null, /\b\d{8,10}:AA[\w-]{33}\b/, "رمز بوت Telegram", KEY],
+            [0, null, /SG\.[\w-]{22}\.[\w-]{43}/, "مفتاح SendGrid", KEY],
+            [0, null, /(postgres(ql)?|mysql|mongodb(\+srv)?):\/\/[^\s:\/"']+:[^\s@"'$<{]+@/, "رابط قاعدة بيانات فيه كلمة مرور", KEY],
+            [1, null, /verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true/, "التحقق من شهادة HTTPS معطل", "فعّل التحقق"],
+            [2, null, /Access-Control-Allow-Origin["']?\s*[,:]\s*["']\*/, "CORS مفتوح للجميع", "حدد النطاقات المسموحة"],
+            [1, /AndroidManifest\.xml$/, /android:(debuggable|usesCleartextTraffic)="true"/, "إعداد أندرويد غير آمن", "عطّله في نسخة النشر"],
+            [1, /\.php$/, /\b(eval|system|shell_exec|passthru|unserialize)\s*\(/, "دالة PHP خطرة", "تجنبها مع مدخلات المستخدم"]
+          );
+          JS
+          cat > pro.html <<'HTML'
+          <script>
+          let lastFiles = [], lastFound = [];
+          const baseScan = scanFiles;
+          scanFiles = files => { lastFiles = files; lastFound = baseScan(files); return lastFound; };
+          const picker = document.getElementById("in"), basePick = picker.onchange;
+          async function expandApk(f) {
+            const zip = await JSZip.loadAsync(f), out = [];
+            for (const z of Object.values(zip.files)) {
+              if (z.dir || !/\.dex$|^assets\/|^res\/raw\/|\.arsc$/.test(z.name)) continue;
+              const text = ((await z.async("string")).match(/[\x20-\x7e]{8,}/g) || []).join("\n");
+              for (let i = 0, n = 0; i < text.length; n++) {
+                let end = text.lastIndexOf("\n", i + 900000);
+                if (end <= i || text.length - i <= 900000) end = i + 900000;
+                out.push(new File([text.slice(i, end)], `${f.name}/${z.name}.part${n}.json`));
+                i = end;
+              }
+            }
+            return out;
+          }
+          async function checkDeps() {
+            const list = [];
+            for (const { name, text } of lastFiles) {
+              if (/(^|\/)package\.json$/.test(name)) {
+                try {
+                  const p = JSON.parse(text);
+                  for (const [n, v] of Object.entries({ ...p.dependencies, ...p.devDependencies })) {
+                    const m = String(v).match(/^[~^]?(\d+\.\d+\.\d+)/);
+                    if (m) list.push({ file: name, eco: "npm", n, v: m[1] });
+                  }
+                } catch (e) {}
+              } else if (/requirements\.txt$/.test(name)) {
+                for (const m of text.matchAll(/^([\w.-]+)==([\w.]+)/gm)) list.push({ file: name, eco: "PyPI", n: m[1], v: m[2] });
+              }
+            }
+            if (!list.length) return [];
+            const batch = list.slice(0, 500);
+            const res = await fetch("https://api.osv.dev/v1/querybatch", { method: "POST",
+              body: JSON.stringify({ queries: batch.map(d => ({ package: { name: d.n, ecosystem: d.eco }, version: d.v })) }) });
+            if (!res.ok) throw new Error();
+            const { results } = await res.json();
+            return batch.flatMap((d, i) => results[i].vulns ? [`${d.n} ${d.v} (${d.file}): ${results[i].vulns.slice(0, 3).map(x => x.id).join(", ")}`] : []);
+          }
+          picker.onchange = async e => {
+            const sum = document.getElementById("sum"), list = document.getElementById("list");
+            lastFiles = []; lastFound = [];
+            let files = [];
+            try {
+              for (const f of e.target.files) files.push(...(/\.apk$/i.test(f.name) ? await expandApk(f) : [f]));
+            } catch (err) { sum.textContent = "تعذرت قراءة ملف APK."; return; }
+            await basePick({ target: { files, value: "" } });
+            e.target.value = "";
+            if (!lastFiles.length) return;
+            const score = Math.max(0, 100 - lastFound.reduce((s, x) => s + [25, 10, 3][x.level], 0));
+            let extra = `درجة تقريبية: ${score}/100`, lines = [];
+            if (document.getElementById("deps").checked) {
+              try {
+                lines = await checkDeps();
+                extra += `. مكتبات بها ثغرات معروفة: ${lines.length}`;
+              } catch (err) { extra += ". تعذر فحص المكتبات"; }
+            }
+            sum.textContent += " " + extra;
+            for (const t of lines) {
+              const d = document.createElement("div"); d.className = "f"; d.style.borderColor = "var(--c1)";
+              d.textContent = t + " — حدّث المكتبة بعد مراجعة التنبيه في osv.dev";
+              list.append(d);
+            }
+            const who = document.getElementById("who").value.trim();
+            report = (who ? "إعداد: " + who + "\n" : "") + extra + "\n" + report + (lines.length ? "\n\nمكتبات تحتاج تحديثاً:\n" + lines.join("\n") : "");
+          };
+          </script>
+          HTML
+          node pro.js
       - uses: actions/setup-node@v4
         with: { node-version: "20" }
       - run: cp -r app/src/main/assets desktop/assets
