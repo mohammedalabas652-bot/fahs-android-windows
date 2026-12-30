@@ -5,8 +5,62 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o fahs-android-windows.zip
+      - run: 7z x -y fahs-android-windows.zip
         shell: bash
+      - name: Add GitHub repo scan
+        shell: bash
+        run: |
+          cat > patch.js <<'JS'
+          const fs = require("fs");
+          const edit = (file, from, to) => {
+            const s = fs.readFileSync(file, "utf8");
+            if (!s.includes(from)) throw new Error("not found in " + file + ": " + from);
+            fs.writeFileSync(file, s.replace(from, () => to));
+          };
+          const page = "app/src/main/assets/index.html";
+          edit(page, '<p id="sum"', `<input id="repo" dir="ltr" placeholder="https://github.com/owner/repo" style="display:block;box-sizing:border-box;width:100%;padding:12px;font-size:16px">
+          <button id="go">فحص مستودع GitHub</button>
+          <p id="sum"`);
+          edit(page, "</body>", fs.readFileSync("repo.html", "utf8") + "</body>");
+          edit("app/src/main/AndroidManifest.xml", "<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application');
+          edit("app/src/main/AndroidManifest.xml", "<!-- بلا صلاحية إنترنت: الملفات لا تغادر الجهاز -->", "<!-- الإنترنت لتنزيل المستودعات فقط -->");
+          JS
+          cat > repo.html <<'HTML'
+          <script>
+          document.getElementById("go").onclick = async () => {
+            const sum = document.getElementById("sum"), go = document.getElementById("go");
+            const m = document.getElementById("repo").value.trim().match(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+            if (!m) { sum.textContent = "الصق رابط المستودع هكذا: https://github.com/owner/repo"; return; }
+            const [, owner, repo] = m;
+            go.disabled = true;
+            document.getElementById("list").textContent = "";
+            document.getElementById("share").hidden = true;
+            sum.textContent = "جارٍ تنزيل المستودع…";
+            try {
+              const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/HEAD?recursive=1`);
+              if (!res.ok) throw new Error(res.status === 404 ? "المستودع غير موجود أو خاص." : res.status === 403 || res.status === 429 ? "بلغت حد GitHub المؤقت، حاول لاحقاً." : "تعذر الوصول إلى المستودع (" + res.status + ").");
+              const data = await res.json();
+              const all = data.tree.filter(x => x.type === "blob" && x.size <= 1e6 && WANT.test(x.path) && !SKIP.test(x.path));
+              const picked = all.slice(0, 400), files = [];
+              for (let i = 0; i < picked.length; i += 8)
+                files.push(...await Promise.all(picked.slice(i, i + 8).map(async x => {
+                  const r = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/HEAD/` + x.path.split("/").map(encodeURIComponent).join("/"));
+                  if (!r.ok) throw new Error("تعذر تنزيل " + x.path);
+                  return new File([await r.text()], x.path);
+                })));
+              await document.getElementById("in").onchange({ target: { files, value: "" } });
+              if (data.truncated || all.length > picked.length) {
+                const note = "تنبيه: المستودع كبير، ولم تُفحص كل ملفاته.";
+                sum.textContent += " " + note;
+                report = note + "\n" + report;
+              }
+            } catch (err) {
+              sum.textContent = err instanceof TypeError ? "تعذر الاتصال. تحقق من الإنترنت." : err.message;
+            } finally { go.disabled = false; }
+          };
+          </script>
+          HTML
+          node patch.js
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
@@ -21,8 +75,62 @@ jobs:
       run: { shell: bash }
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o fahs-android-windows.zip
+      - run: 7z x -y fahs-android-windows.zip
         shell: bash
+      - name: Add GitHub repo scan
+        shell: bash
+        run: |
+          cat > patch.js <<'JS'
+          const fs = require("fs");
+          const edit = (file, from, to) => {
+            const s = fs.readFileSync(file, "utf8");
+            if (!s.includes(from)) throw new Error("not found in " + file + ": " + from);
+            fs.writeFileSync(file, s.replace(from, () => to));
+          };
+          const page = "app/src/main/assets/index.html";
+          edit(page, '<p id="sum"', `<input id="repo" dir="ltr" placeholder="https://github.com/owner/repo" style="display:block;box-sizing:border-box;width:100%;padding:12px;font-size:16px">
+          <button id="go">فحص مستودع GitHub</button>
+          <p id="sum"`);
+          edit(page, "</body>", fs.readFileSync("repo.html", "utf8") + "</body>");
+          edit("app/src/main/AndroidManifest.xml", "<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application');
+          edit("app/src/main/AndroidManifest.xml", "<!-- بلا صلاحية إنترنت: الملفات لا تغادر الجهاز -->", "<!-- الإنترنت لتنزيل المستودعات فقط -->");
+          JS
+          cat > repo.html <<'HTML'
+          <script>
+          document.getElementById("go").onclick = async () => {
+            const sum = document.getElementById("sum"), go = document.getElementById("go");
+            const m = document.getElementById("repo").value.trim().match(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+            if (!m) { sum.textContent = "الصق رابط المستودع هكذا: https://github.com/owner/repo"; return; }
+            const [, owner, repo] = m;
+            go.disabled = true;
+            document.getElementById("list").textContent = "";
+            document.getElementById("share").hidden = true;
+            sum.textContent = "جارٍ تنزيل المستودع…";
+            try {
+              const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/HEAD?recursive=1`);
+              if (!res.ok) throw new Error(res.status === 404 ? "المستودع غير موجود أو خاص." : res.status === 403 || res.status === 429 ? "بلغت حد GitHub المؤقت، حاول لاحقاً." : "تعذر الوصول إلى المستودع (" + res.status + ").");
+              const data = await res.json();
+              const all = data.tree.filter(x => x.type === "blob" && x.size <= 1e6 && WANT.test(x.path) && !SKIP.test(x.path));
+              const picked = all.slice(0, 400), files = [];
+              for (let i = 0; i < picked.length; i += 8)
+                files.push(...await Promise.all(picked.slice(i, i + 8).map(async x => {
+                  const r = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/HEAD/` + x.path.split("/").map(encodeURIComponent).join("/"));
+                  if (!r.ok) throw new Error("تعذر تنزيل " + x.path);
+                  return new File([await r.text()], x.path);
+                })));
+              await document.getElementById("in").onchange({ target: { files, value: "" } });
+              if (data.truncated || all.length > picked.length) {
+                const note = "تنبيه: المستودع كبير، ولم تُفحص كل ملفاته.";
+                sum.textContent += " " + note;
+                report = note + "\n" + report;
+              }
+            } catch (err) {
+              sum.textContent = err instanceof TypeError ? "تعذر الاتصال. تحقق من الإنترنت." : err.message;
+            } finally { go.disabled = false; }
+          };
+          </script>
+          HTML
+          node patch.js
       - uses: actions/setup-node@v4
         with: { node-version: "20" }
       - run: cp -r app/src/main/assets desktop/assets
